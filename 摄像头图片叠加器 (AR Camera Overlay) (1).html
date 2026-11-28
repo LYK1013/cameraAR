@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <!-- 禁止安卓浏览器双击缩放，适配全屏视口 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#000000">
+    <title>全屏摄像头图片叠加器</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Google Fonts Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        /* 全局重置与防下拉刷新/防误触设置 */
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            width: 100dvw;
+            height: 100vh;
+            height: 100dvh;
+            overflow: hidden;
+            background-color: #000000;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+            /* 关键：阻止浏览器默认双指缩放和下拉刷新 */
+            touch-action: none;
+            overscroll-behavior: none;
+        }
+
+        /* 全屏摄像头视频流 */
+        #camera-video {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            z-index: 1;
+            background: #09090b;
+            transition: transform 0.3s ease;
+        }
+
+        /* 前置摄像头镜像翻转 */
+        #camera-video.mirror {
+            transform: scaleX(-1);
+        }
+
+        /* 手势交互接收层（覆盖全屏） */
+        #gesture-stage {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            touch-action: none;
+        }
+
+        /* 叠加图片容器 */
+        #overlay-wrapper {
+            position: absolute;
+            will-change: transform;
+            transform-origin: center center;
+            /* 初始居中 */
+            transform: translate3d(0px, 0px, 0px) rotate(0deg) scale(1);
+            pointer-events: none; /* 事件由父级 gesture-stage 统一捕获，防止图片拖影 */
+        }
+
+        #overlay-image {
+            display: block;
+            max-width: 82vw;
+            max-height: 75vh;
+            width: auto;
+            height: auto;
+            opacity: 0.7;
+            mix-blend-mode: normal;
+            transition: opacity 0.08s linear;
+            /* 防止安卓长按弹出保存菜单 */
+            -webkit-touch-callout: none;
+        }
+
+        /* 自定义滑块样式（针对手机拇指滑动优化） */
+        input[type="range"].custom-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 6px;
+            background: rgba(255, 255, 255, 0.22);
+            border-radius: 999px;
+            outline: none;
+        }
+
+        input[type="range"].custom-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: #38bdf8;
+            border: 2px solid #ffffff;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+            cursor: pointer;
+            transition: transform 0.1s ease;
+        }
+
+        input[type="range"].custom-slider::-webkit-slider-thumb:active {
+            transform: scale(1.18);
+            background: #7dd3fc;
+        }
+
+        /* 隐藏混合模式横向滚动条 */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+
+        /* 毛玻璃面板过渡动画 */
+        .panel-transition {
+            transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 1. 全屏摄像头层 -->
+    <video id="camera-video" autoplay playsinline muted></video>
+
+    <!-- 2. 手势捕获与叠加图层 -->
+    <div id="gesture-stage" aria-label="手势操作区域">
+        <div id="overlay-wrapper">
+            <img id="overlay-image" alt="叠加图层" draggable="false" />
+        </div>
+    </div>
+
+    <!-- 顶部轻提示 Toast（非阻塞式信息反馈） -->
+    <div id="toast-msg" class="fixed top-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-zinc-900/85 backdrop-blur-md border border-white/15 text-white text-xs font-medium shadow-lg pointer-events-none opacity-0 transition-opacity duration-200 whitespace-nowrap">
+        提示信息
+    </div>
+
+    <!-- 纯净模式恢复按钮（仅在隐藏UI时显示） -->
+    <button id="restore-ui-btn" type="button" class="hidden fixed bottom-6 right-6 z-40 w-12 h-12 rounded-full bg-black/45 backdrop-blur-md border border-white/20 text-white/80 flex items-center justify-center shadow-lg active:scale-95 transition">
+        <!-- 眼睛图标 -->
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+        </svg>
+    </button>
+
+    <!-- 3. 摄像头启动与权限引导遮罩（若自动启动被拦截或发生错误时显示） -->
+    <div id="camera-prompt" class="fixed inset-0 z-50 bg-zinc-950/90 backdrop-blur-lg flex flex-col items-center justify-center p-6 text-center transition-opacity duration-300">
+        <div class="w-16 h-16 rounded-2xl bg-sky-500/20 border border-sky-400/30 flex items-center justify-center mb-5 text-sky-400">
+            <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+        </div>
+        <h1 class="text-white text-xl font-semibold mb-2">开启全屏摄像头叠加</h1>
+        <p id="camera-status-text" class="text-zinc-400 text-sm max-w-xs leading-relaxed mb-6">
+            正在请求调用手机摄像头，请在浏览器弹窗中点击“允许”。支持单指拖动、双指缩放与旋转图层。
+        </p>
+        <div class="flex flex-col gap-3 w-full max-w-xs">
+            <button id="start-camera-btn" type="button" class="w-full py-3.5 px-5 rounded-xl bg-sky-500 hover:bg-sky-400 active:scale-[0.98] text-white font-medium text-sm shadow-lg shadow-sky-500/25 transition">
+                点击启动摄像头
+            </button>
+            <button id="skip-camera-btn" type="button" class="w-full py-2.5 px-5 rounded-xl bg-white/10 hover:bg-white/15 text-zinc-300 text-xs transition">
+                暂不开启摄像头（仅测试图片手势）
+            </button>
+        </div>
+        <p class="text-zinc-500 text-[11px] mt-6 max-w-xs leading-normal">
+            提示：安卓 Chrome / Edge 浏览器需通过 <span class="text-zinc-300">HTTPS</span> 或 <span class="text-zinc-300">localhost</span> 访问才能授权摄像头；若直接双击本地 HTML 文件被系统拦截，请使用本地服务或在线链接打开。
+        </p>
+    </div>
+
+    <!-- 4. 右下角悬浮设置按钮 -->
+    <button id="settings-toggle-btn" type="button" aria-label="打开设置"
+        class="fixed bottom-6 right-6 z-30 w-14 h-14 rounded-full bg-zinc-900/75 hover:bg-zinc-800/85 backdrop-blur-md border border-white/20 text-white shadow-2xl flex items-center justify-center active:scale-90 transition-all duration-200">
+        <!-- 齿轮图标 -->
+        <svg id="gear-icon" class="w-6 h-6 transition-transform duration-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+        </svg>
+    </button>
+
+    <!-- 5. 底部毛玻璃控制面板（默认收起） -->
+    <div id="settings-panel"
+        class="fixed bottom-24 right-4 left-4 sm:left-auto sm:right-6 sm:w-96 z-30 rounded-3xl bg-zinc-900/82 backdrop-blur-xl border border-white/15 p-5 text-white shadow-2xl panel-transition translate-y-6 opacity-0 pointer-events-none">
+        
+        <!-- 面板头部 -->
+        <div class="flex items-center justify-between pb-3.5 mb-4 border-b border-white/10">
+            <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-sky-400"></span>
+                <h2 class="text-sm font-semibold tracking-wide">图层与相机设置</h2>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <!-- 纯净预览模式按钮 -->
+                <button id="hide-ui-btn" type="button" title="隐藏界面" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-zinc-200 active:scale-95 transition">
+                    隐藏界面
+                </button>
+                <!-- 关闭面板按钮 -->
+                <button id="close-panel-btn" type="button" aria-label="关闭设置" class="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-300 active:scale-95 transition">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- 功能区 1：上传图片 & 快捷操作 -->
+        <div class="grid grid-cols-3 gap-2 mb-5">
+            <!-- 隐藏的原生文件选择器 -->
+            <input type="file" id="image-upload-input" accept="image/*" class="hidden" />
+            <button id="upload-trigger-btn" type="button" class="col-span-1 flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-300 active:scale-95 transition">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                </svg>
+                <span class="text-xs font-medium">上传图片</span>
+            </button>
+
+            <button id="switch-camera-btn" type="button" class="col-span-1 flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-zinc-200 active:scale-95 transition">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                <span class="text-xs font-medium">切换镜头</span>
+            </button>
+
+            <button id="reset-transform-btn" type="button" class="col-span-1 flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-zinc-200 active:scale-95 transition">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 9V4.5M9 9H4.5M9 9L3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5l5.25 5.25" />
+                </svg>
+                <span class="text-xs font-medium">重置位置</span>
+            </button>
+        </div>
+
+        <!-- 功能区 2：透明度调节 -->
+        <div class="mb-5">
+            <div class="flex items-center justify-between text-xs mb-2">
+                <span class="text-zinc-300 font-medium">图层透明度</span>
+                <span id="opacity-value" class="font-mono text-sky-400 font-semibold bg-sky-500/15 px-2 py-0.5 rounded-md">70%</span>
+            </div>
+            <input id="opacity-slider" type="range" min="0" max="100" value="70" class="custom-slider" />
+        </div>
+
+        <!-- 功能区 3：叠加模式 (mix-blend-mode) -->
+        <div>
+            <div class="flex items-center justify-between text-xs mb-2.5">
+                <span class="text-zinc-300 font-medium">叠加混合模式</span>
+                <span id="blend-mode-label" class="text-[11px] text-zinc-400">正常 (normal)</span>
+            </div>
+            <div id="blend-modes-container" class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                <!-- 按钮由 JS 动态渲染，确保状态同步 -->
+            </div>
+        </div>
+
+        <!-- 底部手势操作提示 -->
+        <div class="mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-zinc-400">
+            <span>单指：移动位置</span>
+            <span>双指：捏合缩放 / 旋转角度</span>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * 全屏摄像头图片叠加器核心逻辑
+         * 包含：摄像头管理、双指手势矩阵计算、图层设置与状态控制
+         */
+        (function () {
+            // ================= 1. DOM 元素引用 =================
+            const videoEl = document.getElementById('camera-video');
+            const gestureStage = document.getElementById('gesture-stage');
+            const overlayWrapper = document.getElementById('overlay-wrapper');
+            const overlayImage = document.getElementById('overlay-image');
+
+            const cameraPrompt = document.getElementById('camera-prompt');
+            const cameraStatusText = document.getElementById('camera-status-text');
+            const startCameraBtn = document.getElementById('start-camera-btn');
+            const skipCameraBtn = document.getElementById('skip-camera-btn');
+
+            const settingsToggleBtn = document.getElementById('settings-toggle-btn');
+            const gearIcon = document.getElementById('gear-icon');
+            const settingsPanel = document.getElementById('settings-panel');
+            const closePanelBtn = document.getElementById('close-panel-btn');
+            const hideUiBtn = document.getElementById('hide-ui-btn');
+            const restoreUiBtn = document.getElementById('restore-ui-btn');
+
+            const imageUploadInput = document.getElementById('image-upload-input');
+            const uploadTriggerBtn = document.getElementById('upload-trigger-btn');
+            const switchCameraBtn = document.getElementById('switch-camera-btn');
+            const resetTransformBtn = document.getElementById('reset-transform-btn');
+
+            const opacitySlider = document.getElementById('opacity-slider');
+            const opacityValue = document.getElementById('opacity-value');
+            const blendModesContainer = document.getElementById('blend-modes-container');
+            const blendModeLabel = document.getElementById('blend-mode-label');
+            const toastMsg = document.getElementById('toast-msg');
+
+            // ================= 2. 默认内置参考图 (SVG Data URI) =================
+            // 方便用户打开页面即可直接体验单指拖动、双指缩放与旋转
+            const DEFAULT_SAMPLE_SVG = `data:image/svg+xml;utf8,` + encodeURIComponent(`
+                <svg xmlns="http://www.w3.org/2000/svg" width="360" height="360" viewBox="0 0 360 360">
+                    <defs>
+                        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+                            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.9"/>
+                            <stop offset="100%" stop-color="#818cf8" stop-opacity="0.9"/>
+                        </linearGradient>
+                    </defs>
+                    <rect x="12" y="12" width="336" height="336" rx="28" fill="rgba(15,23,42,0.35)" stroke="url(#g)" stroke-width="3" stroke-dasharray="12 8"/>
+                    <circle cx="180" cy="180" r="95" fill="none" stroke="#38bdf8" stroke-width="2" stroke-opacity="0.8"/>
+                    <circle cx="180" cy="180" r="8" fill="#38bdf8"/>
+                    <line x1="180" y1="45" x2="180" y2="315" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.6"/>
+                    <line x1="45" y1="180" x2="315" y2="180" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.6"/>
+                    <text x="180" y="128" fill="#ffffff" font-family="sans-serif" font-size="16" font-weight="bold" text-anchor="middle">AR 参考叠加图层</text>
+                    <text x="180" y="242" fill="#e0f2fe" font-family="sans-serif" font-size="13" text-anchor="middle">单指拖动 · 双指缩放与旋转</text>
+                    <text x="180" y="264" fill="#94a3b8" font-family="sans-serif" font-size="11" text-anchor="middle">点击右下角齿轮可上传本地图片</text>
+                </svg>
+            `);
+
+            overlayImage.src = DEFAULT_SAMPLE_SVG;
+
+            // ================= 3. 全局状态管理 =================
+            const state = {
+                currentFacingMode: 'environment', // 默认后置摄像头 ('environment' | 'user')
+                currentStream: null,
+                isPanelOpen: false,
+                isUiHidden: false,
+                currentObjectUrl: null,
+                // 叠加图层变换参数
+                transform: {
+                    x: 0,
+                    y: 0,
+                    scale: 1,
+                    rotation: 0
+                }
+            };
+
+            // 叠加混合模式列表
+            const BLEND_MODES = [
+                { value: 'normal', label: '正常' },
+                { value: 'multiply', label: '正片叠底' },
+                { value: 'screen', label: '滤色' },
+                { value: 'overlay', label: '叠加' },
+                { value: 'darken', label: '变暗' },
+                { value: 'lighten', label: '变亮' },
+                { value: 'difference', label: '差值' }
+            ];
+
+            // ================= 4. 轻提示工具函数 =================
+            let toastTimer = null;
+            function showToast(text) {
+                toastMsg.textContent = text;
+                toastMsg.classList.remove('opacity-0');
+                toastMsg.classList.add('opacity-100');
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => {
+                    toastMsg.classList.remove('opacity-100');
+                    toastMsg.classList.add('opacity-0');
+                }, 2200);
+            }
+
+            // ================= 5. 摄像头调用逻辑 =================
+            async function startCamera(facingMode = 'environment') {
+                // 停止旧的视频流释放硬件资源
+                if (state.currentStream) {
+                    state.currentStream.getTracks().forEach(track => track.stop());
+                    state.currentStream = null;
+                }
+
+                // 检查浏览器是否支持 mediaDevices
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    cameraStatusText.innerHTML = `<span class="text-rose-400 font-medium">当前环境不支持摄像头 API。</span><br>请确保使用安卓 Chrome / Edge 浏览器，并通过 <b>HTTPS</b> 链接访问本页面。`;
+                    cameraPrompt.classList.remove('hidden', 'opacity-0', 'pointer-events-none');
+                    return;
+                }
+
+                try {
+                    const constraints = {
+                        audio: false,
+                        video: {
+                            facingMode: { ideal: facingMode },
+                            width: { ideal: 1920 },
+                            height: { ideal: 1080 }
+                        }
+                    };
+
+                    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+                    state.currentStream = stream;
+                    state.currentFacingMode = facingMode;
+
+                    videoEl.srcObject = stream;
+                    // 前置摄像头自动镜像，后置正常显示
+                    if (facingMode === 'user') {
+                        videoEl.classList.add('mirror');
+                    } else {
+                        videoEl.classList.remove('mirror');
+                    }
+
+                    await videoEl.play();
+
+                    // 成功启动后隐藏引导层
+                    cameraPrompt.classList.add('opacity-0', 'pointer-events-none');
+                    setTimeout(() => {
+                        cameraPrompt.classList.add('hidden');
+                    }, 300);
+
+                    showToast(facingMode === 'environment' ? '已切换至后置摄像头' : '已切换至前置摄像头');
+                } catch (err) {
+                    console.error('摄像头启动失败:', err);
+                    let errorDetail = '无法获取摄像头权限，请在浏览器设置中允许相机权限后重试。';
+                    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+                        errorDetail = '摄像头权限被拒绝。请点击浏览器地址栏左侧图标开启“相机”权限，然后点击下方重试。';
+                    } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+                        errorDetail = '未检测到可用的摄像头设备。';
+                    } else if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+                        errorDetail = '安全限制：手机浏览器仅允许在 HTTPS 安全协议下调用摄像头。';
+                    }
+                    cameraStatusText.innerHTML = `<span class="text-rose-400 font-medium">${errorDetail}</span>`;
+                    cameraPrompt.classList.remove('hidden', 'opacity-0', 'pointer-events-none');
+                }
+            }
+
+            // ================= 6. 图层变换渲染 (60fps GPU 加速) =================
+            let rafPending = false;
+            function updateOverlayTransform() {
+                if (rafPending) return;
+                rafPending = true;
+                requestAnimationFrame(() => {
+                    const { x, y, scale, rotation } = state.transform;
+                    overlayWrapper.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) rotate(${rotation.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
+                    rafPending = false;
+                });
+            }
+
+            // ================= 7. 多点触控手势引擎 (单指平移 + 双指缩放/旋转) =================
+            const gestureState = {
+                mode: 'none', // 'none' | 'pan' | 'pinch'
+                // 单指初始状态
+                startX: 0,
+                startY: 0,
+                initialTx: 0,
+                initialTy: 0,
+                // 双指初始状态
+                initialDistance: 0,
+                initialAngle: 0,
+                initialScale: 1,
+                initialRotation: 0,
+                initialMidX: 0,
+                initialMidY: 0
+            };
+
+            function getTouchDistance(t1, t2) {
+                const dx = t2.clientX - t1.clientX;
+                const dy = t2.clientY - t1.clientY;
+                return Math.hypot(dx, dy);
+            }
+
+            function getTouchAngle(t1, t2) {
+                const dx = t2.clientX - t1.clientX;
+                const dy = t2.clientY - t1.clientY;
+                return Math.atan2(dy, dx) * (180 / Math.PI);
+            }
+
+            function getTouchMidpoint(t1, t2) {
+                return {
+                    x: (t1.clientX + t2.clientX) / 2,
+                    y: (t1.clientY + t2.clientY) / 2
+                };
+            }
+
+            gestureStage.addEventListener('touchstart', (e) => {
+                // 阻止浏览器默认滚动或双指缩放页面
+                if (e.cancelable) e.preventDefault();
+
+                const touches = e.touches;
+                if (touches.length === 1) {
+                    gestureState.mode = 'pan';
+                    gestureState.startX = touches[0].clientX;
+                    gestureState.startY = touches[0].clientY;
+                    gestureState.initialTx = state.transform.x;
+                    gestureState.initialTy = state.transform.y;
+                } else if (touches.length >= 2) {
+                    gestureState.mode = 'pinch';
+                    const t1 = touches[0];
+                    const t2 = touches[1];
+                    gestureState.initialDistance = Math.max(getTouchDistance(t1, t2), 1);
+                    gestureState.initialAngle = getTouchAngle(t1, t2);
+                    gestureState.initialScale = state.transform.scale;
+                    gestureState.initialRotation = state.transform.rotation;
+
+                    const mid = getTouchMidpoint(t1, t2);
+                    gestureState.initialMidX = mid.x;
+                    gestureState.initialMidY = mid.y;
+                    gestureState.initialTx = state.transform.x;
+                    gestureState.initialTy = state.transform.y;
+                }
+            }, { passive: false });
+
+            gestureStage.addEventListener('touchmove', (e) => {
+                if (e.cancelable) e.preventDefault();
+                const touches = e.touches;
+
+                if (gestureState.mode === 'pan' && touches.length === 1) {
+                    const dx = touches[0].clientX - gestureState.startX;
+                    const dy = touches[0].clientY - gestureState.startY;
+                    state.transform.x = gestureState.initialTx + dx;
+                    state.transform.y = gestureState.initialTy + dy;
+                    updateOverlayTransform();
+                } else if (gestureState.mode === 'pinch' && touches.length >= 2) {
+                    const t1 = touches[0];
+                    const t2 = touches[1];
+
+                    // 1. 计算缩放比例（限制在 0.1x ~ 8.0x 之间）
+                    const currentDistance = getTouchDistance(t1, t2);
+                    const scaleFactor = currentDistance / gestureState.initialDistance;
+                    state.transform.scale = Math.min(Math.max(gestureState.initialScale * scaleFactor, 0.1), 8.0);
+
+                    // 2. 计算旋转角度差
+                    const currentAngle = getTouchAngle(t1, t2);
+                    const angleDelta = currentAngle - gestureState.initialAngle;
+                    state.transform.rotation = gestureState.initialRotation + angleDelta;
+
+                    // 3. 双指中心点移动也同步带动平移，手感更自然
+                    const currentMid = getTouchMidpoint(t1, t2);
+                    state.transform.x = gestureState.initialTx + (currentMid.x - gestureState.initialMidX);
+                    state.transform.y = gestureState.initialTy + (currentMid.y - gestureState.initialMidY);
+
+                    updateOverlayTransform();
+                }
+            }, { passive: false });
+
+            gestureStage.addEventListener('touchend', (e) => {
+                const touches = e.touches;
+                if (touches.length === 0) {
+                    gestureState.mode = 'none';
+                } else if (touches.length === 1) {
+                    // 从双指抬起一根手指变成单指时，无缝衔接单指拖拽，防止画面跳动
+                    gestureState.mode = 'pan';
+                    gestureState.startX = touches[0].clientX;
+                    gestureState.startY = touches[0].clientY;
+                    gestureState.initialTx = state.transform.x;
+                    gestureState.initialTy = state.transform.y;
+                }
+            });
+
+            // 兼容桌面端鼠标拖拽与滚轮缩放（方便电脑预览调试）
+            let isMouseDown = false;
+            gestureStage.addEventListener('mousedown', (e) => {
+                isMouseDown = true;
+                gestureState.startX = e.clientX;
+                gestureState.startY = e.clientY;
+                gestureState.initialTx = state.transform.x;
+                gestureState.initialTy = state.transform.y;
+            });
+
+            window.addEventListener('mousemove', (e) => {
+                if (!isMouseDown) return;
+                state.transform.x = gestureState.initialTx + (e.clientX - gestureState.startX);
+                state.transform.y = gestureState.initialTy + (e.clientY - gestureState.startY);
+                updateOverlayTransform();
+            });
+
+            window.addEventListener('mouseup', () => {
+                isMouseDown = false;
+            });
+
+            gestureStage.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 1.08 : 0.92;
+                state.transform.scale = Math.min(Math.max(state.transform.scale * delta, 0.1), 8.0);
+                updateOverlayTransform();
+            }, { passive: false });
+
+            // ================= 8. 设置面板与控件交互 =================
+            function togglePanel(open) {
+                state.isPanelOpen = typeof open === 'boolean' ? open : !state.isPanelOpen;
+                if (state.isPanelOpen) {
+                    settingsPanel.classList.remove('translate-y-6', 'opacity-0', 'pointer-events-none');
+                    settingsPanel.classList.add('translate-y-0', 'opacity-100', 'pointer-events-auto');
+                    gearIcon.style.transform = 'rotate(90deg)';
+                } else {
+                    settingsPanel.classList.add('translate-y-6', 'opacity-0', 'pointer-events-none');
+                    settingsPanel.classList.remove('translate-y-0', 'opacity-100', 'pointer-events-auto');
+                    gearIcon.style.transform = 'rotate(0deg)';
+                }
+            }
+
+            settingsToggleBtn.addEventListener('click', () => togglePanel());
+            closePanelBtn.addEventListener('click', () => togglePanel(false));
+
+            // 隐藏界面（纯净模式）
+            hideUiBtn.addEventListener('click', () => {
+                togglePanel(false);
+                settingsToggleBtn.classList.add('hidden');
+                restoreUiBtn.classList.remove('hidden');
+                showToast('已隐藏界面，点击右下角眼睛图标恢复');
+            });
+
+            restoreUiBtn.addEventListener('click', () => {
+                restoreUiBtn.classList.add('hidden');
+                settingsToggleBtn.classList.remove('hidden');
+            });
+
+            // 上传图片逻辑
+            uploadTriggerBtn.addEventListener('click', () => {
+                imageUploadInput.click();
+            });
+
+            imageUploadInput.addEventListener('change', (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+
+                // 释放上一次的 ObjectURL 避免手机内存泄漏
+                if (state.currentObjectUrl) {
+                    URL.revokeObjectURL(state.currentObjectUrl);
+                }
+
+                const objectUrl = URL.createObjectURL(file);
+                state.currentObjectUrl = objectUrl;
+                overlayImage.src = objectUrl;
+
+                // 新图片加载后自动居中重置缩放
+                overlayImage.onload = () => {
+                    resetTransform(false);
+                    showToast('图片已加载，可用双指缩放旋转');
+                };
+
+                // 清空 input 允许重复选择同一张图片
+                imageUploadInput.value = '';
+            });
+
+            // 切换前后摄像头
+            switchCameraBtn.addEventListener('click', () => {
+                const nextMode = state.currentFacingMode === 'environment' ? 'user' : 'environment';
+                startCamera(nextMode);
+            });
+
+            // 重置图片位置、缩放与旋转
+            function resetTransform(notify = true) {
+                state.transform = { x: 0, y: 0, scale: 1, rotation: 0 };
+                updateOverlayTransform();
+                if (notify) showToast('已重置图片位置与大小');
+            }
+            resetTransformBtn.addEventListener('click', () => resetTransform(true));
+
+            // 透明度滑块控制
+            opacitySlider.addEventListener('input', (e) => {
+                const val = parseInt(e.target.value, 10);
+                overlayImage.style.opacity = (val / 100).toFixed(2);
+                opacityValue.textContent = `${val}%`;
+            });
+
+            // 渲染叠加混合模式按钮
+            function renderBlendModeButtons() {
+                blendModesContainer.innerHTML = '';
+                BLEND_MODES.forEach((mode, index) => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.dataset.mode = mode.value;
+                    btn.textContent = mode.label;
+                    const isActive = index === 0;
+                    btn.className = isActive
+                        ? 'px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-sky-500 text-white shadow-md shadow-sky-500/25 transition active:scale-95'
+                        : 'px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-white/10 text-zinc-300 hover:bg-white/15 transition active:scale-95';
+
+                    btn.addEventListener('click', () => {
+                        overlayImage.style.mixBlendMode = mode.value;
+                        blendModeLabel.textContent = `${mode.label} (${mode.value})`;
+
+                        // 更新高亮样式
+                        Array.from(blendModesContainer.children).forEach(child => {
+                            if (child.dataset.mode === mode.value) {
+                                child.className = 'px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-sky-500 text-white shadow-md shadow-sky-500/25 transition active:scale-95';
+                            } else {
+                                child.className = 'px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-white/10 text-zinc-300 hover:bg-white/15 transition active:scale-95';
+                            }
+                        });
+                    });
+
+                    blendModesContainer.appendChild(btn);
+                });
+            }
+
+            renderBlendModeButtons();
+
+            // 引导层按钮事件
+            startCameraBtn.addEventListener('click', () => {
+                startCamera('environment');
+            });
+
+            skipCameraBtn.addEventListener('click', () => {
+                cameraPrompt.classList.add('opacity-0', 'pointer-events-none');
+                setTimeout(() => cameraPrompt.classList.add('hidden'), 300);
+                showToast('已进入纯图层调试模式');
+            });
+
+            // 页面加载后自动尝试启动后置摄像头
+            window.addEventListener('load', () => {
+                startCamera('environment');
+            });
+        })();
+    </script>
+</body>
+</html>
