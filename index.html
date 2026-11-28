@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>AR 摄像头叠加预览</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #000;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #fff;
+      touch-action: none;
+      overscroll-behavior: none;
+    }
+
+    #app {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+    }
+
+    /* 摄像头底层视频 */
+    #camera-video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 1;
+      background: #09090b;
+    }
+
+    #camera-video.mirrored {
+      transform: scaleX(-1);
+    }
+
+    /* 交互手势接收区 */
+    #gesture-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      overflow: hidden;
+      touch-action: none;
+    }
+
+    /* 叠加图片容器 */
+    #overlay-wrapper {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform-origin: center center;
+      will-change: transform, opacity;
+      pointer-events: none;
+    }
+
+    #overlay-img {
+      display: block;
+      max-width: 78vw;
+      max-height: 78vh;
+      width: auto;
+      height: auto;
+      pointer-events: none;
+    }
+
+    /* 授权 / 错误提示遮罩 */
+    #permission-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      background: rgba(10, 10, 14, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    #permission-overlay.hidden {
+      display: none;
+    }
+
+    .perm-card {
+      max-width: 340px;
+      background: rgba(28, 28, 34, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 20px;
+      padding: 24px 20px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    }
+
+    .perm-title {
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+
+    .perm-desc {
+      font-size: 13px;
+      line-height: 1.6;
+      color: rgba(255, 255, 255, 0.72);
+      margin-bottom: 18px;
+      word-break: break-word;
+    }
+
+    .primary-btn {
+      width: 100%;
+      padding: 12px 16px;
+      border: none;
+      border-radius: 12px;
+      background: #3b82f6;
+      color: #fff;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .primary-btn:active {
+      background: #2563eb;
+      transform: scale(0.98);
+    }
+
+    /* 顶部轻量手势提示 */
+    #toast-hint {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      background: rgba(18, 18, 22, 0.65);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: rgba(255, 255, 255, 0.92);
+      font-size: 12px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      pointer-events: none;
+      white-space: nowrap;
+      transition: opacity 0.4s ease;
+    }
+
+    #toast-hint.fade-out {
+      opacity: 0;
+    }
+
+    /* 右下角悬浮按钮组 */
+    #fab-group {
+      position: fixed;
+      right: max(18px, env(safe-area-inset-right));
+      bottom: max(22px, env(safe-area-inset-bottom));
+      z-index: 15;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .fab-btn {
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(24, 24, 30, 0.72);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+      transition: transform 0.15s ease, background 0.2s ease;
+    }
+
+    .fab-btn:active {
+      transform: scale(0.92);
+      background: rgba(59, 130, 246, 0.85);
+    }
+
+    .fab-btn svg {
+      width: 22px;
+      height: 22px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* 纯净模式恢复按钮 */
+    #restore-ui-btn {
+      position: fixed;
+      right: max(18px, env(safe-area-inset-right));
+      bottom: max(22px, env(safe-area-inset-bottom));
+      z-index: 16;
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(20, 20, 25, 0.35);
+      color: rgba(255, 255, 255, 0.75);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    #restore-ui-btn.visible {
+      display: flex;
+    }
+
+    /* 设置抽屉面板 */
+    #settings-panel {
+      position: fixed;
+      right: max(14px, env(safe-area-inset-right));
+      bottom: calc(max(22px, env(safe-area-inset-bottom)) + 62px);
+      width: min(340px, calc(100vw - 28px));
+      z-index: 15;
+      background: rgba(22, 23, 29, 0.84);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 20px;
+      padding: 16px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+      transform-origin: bottom right;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+
+    #settings-panel.closed {
+      opacity: 0;
+      transform: scale(0.92) translateY(10px);
+      pointer-events: none;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .panel-title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+    }
+
+    .close-panel-btn {
+      background: rgba(255, 255, 255, 0.1);
+      border: none;
+      color: #fff;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .control-group {
+      margin-bottom: 14px;
+    }
+
+    .control-group:last-child {
+      margin-bottom: 0;
+    }
+
+    .control-label-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.85);
+      margin-bottom: 8px;
+    }
+
+    .control-value {
+      font-variant-numeric: tabular-nums;
+      color: #60a5fa;
+      font-weight: 600;
+    }
+
+    /* 上传按钮 */
+    .upload-label {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35);
+    }
+
+    .upload-label:active {
+      opacity: 0.9;
+      transform: scale(0.99);
+    }
+
+    #file-input {
+      display: none;
+    }
+
+    /* 滑块样式 */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.18);
+      outline: none;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: #fff;
+      border: 3px solid #3b82f6;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+      cursor: pointer;
+    }
+
+    /* 叠加模式选择器 */
+    .blend-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+
+    .blend-chip {
+      padding: 7px 4px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 12px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .blend-chip.active {
+      background: #3b82f6;
+      border-color: #60a5fa;
+      color: #fff;
+      font-weight: 600;
+    }
+
+    /* 快捷操作栏 */
+    .action-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .secondary-btn {
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .secondary-btn:active {
+      background: rgba(255, 255, 255, 0.18);
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <!-- 摄像头视频流 -->
+    <video id="camera-video" autoplay playsinline muted></video>
+
+    <!-- 手势交互与图片叠加层 -->
+    <div id="gesture-layer">
+      <div id="overlay-wrapper">
+        <img id="overlay-img" alt="叠加图层" />
+      </div>
+    </div>
+
+    <!-- 顶部操作提示 -->
+    <div id="toast-hint">单指拖动 · 双指缩放/旋转 · 右下角设置</div>
+
+    <!-- 摄像头权限/错误引导 -->
+    <div id="permission-overlay">
+      <div class="perm-card">
+        <div class="perm-title" id="perm-title">正在请求摄像头权限</div>
+        <div class="perm-desc" id="perm-desc">
+          请在浏览器弹窗中点击「允许」以开启全屏摄像头画面。
+        </div>
+        <button class="primary-btn" id="start-camera-btn">开启摄像头</button>
+      </div>
+    </div>
+
+    <!-- 设置面板 -->
+    <div id="settings-panel" class="closed">
+      <div class="panel-header">
+        <span class="panel-title">图层与相机设置</span>
+        <button class="close-panel-btn" id="close-panel-btn" aria-label="关闭">×</button>
+      </div>
+
+      <!-- 1. 上传图片 -->
+      <div class="control-group">
+        <label class="upload-label" for="file-input">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <span>上传叠加图片</span>
+        </label>
+        <input type="file" id="file-input" accept="image/*" />
+      </div>
+
+      <!-- 2. 透明度调节 -->
+      <div class="control-group">
+        <div class="control-label-row">
+          <span>图层透明度</span>
+          <span class="control-value" id="opacity-value">85%</span>
+        </div>
+        <input type="range" id="opacity-slider" min="0" max="100" value="85" />
+      </div>
+
+      <!-- 3. 叠加模式 -->
+      <div class="control-group">
+        <div class="control-label-row">
+          <span>叠加模式</span>
+          <span class="control-value" id="blend-value">正常</span>
+        </div>
+        <div class="blend-grid" id="blend-grid">
+          <button class="blend-chip active" data-blend="normal" data-label="正常">正常</button>
+          <button class="blend-chip" data-blend="multiply" data-label="正片叠底">正片叠底</button>
+          <button class="blend-chip" data-blend="screen" data-label="滤色">滤色</button>
+          <button class="blend-chip" data-blend="overlay" data-label="叠加">叠加</button>
+          <button class="blend-chip" data-blend="darken" data-label="变暗">变暗</button>
+          <button class="blend-chip" data-blend="lighten" data-label="变亮">变亮</button>
+          <button class="blend-chip" data-blend="difference" data-label="差值">差值</button>
+          <button class="blend-chip" data-blend="hard-light" data-label="强光">强光</button>
+        </div>
+      </div>
+
+      <!-- 辅助控制 -->
+      <div class="control-group">
+        <div class="action-row">
+          <button class="secondary-btn" id="reset-transform-btn">重置位置/角度</button>
+          <button class="secondary-btn" id="hide-ui-btn">隐藏界面按钮</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右下角悬浮按钮 -->
+    <div id="fab-group">
+      <button class="fab-btn" id="switch-cam-btn" title="切换前后摄像头" aria-label="切换摄像头">
+        <svg viewBox="0 0 24 24">
+          <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"></path>
+          <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="m18 22-3-3 3-3"></path>
+          <path d="m6 2 3 3-3 3"></path>
+        </svg>
+      </button>
+      <button class="fab-btn" id="settings-toggle-btn" title="设置" aria-label="设置">
+        <svg viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+    </div>
+
+    <!-- 隐藏UI后的恢复按钮 -->
+    <button id="restore-ui-btn" title="显示设置按钮" aria-label="显示设置按钮">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+        <circle cx="12" cy="12" r="3"></circle>
+      </svg>
+    </button>
+  </div>
+
+  <script>
+    (function () {
+      const video = document.getElementById('camera-video');
+      const gestureLayer = document.getElementById('gesture-layer');
+      const overlayWrapper = document.getElementById('overlay-wrapper');
+      const overlayImg = document.getElementById('overlay-img');
+
+      const permissionOverlay = document.getElementById('permission-overlay');
+      const permTitle = document.getElementById('perm-title');
+      const permDesc = document.getElementById('perm-desc');
+      const startCameraBtn = document.getElementById('start-camera-btn');
+
+      const settingsPanel = document.getElementById('settings-panel');
+      const settingsToggleBtn = document.getElementById('settings-toggle-btn');
+      const closePanelBtn = document.getElementById('close-panel-btn');
+      const switchCamBtn = document.getElementById('switch-cam-btn');
+
+      const fileInput = document.getElementById('file-input');
+      const opacitySlider = document.getElementById('opacity-slider');
+      const opacityValue = document.getElementById('opacity-value');
+      const blendGrid = document.getElementById('blend-grid');
+      const blendValue = document.getElementById('blend-value');
+
+      const resetTransformBtn = document.getElementById('reset-transform-btn');
+      const hideUiBtn = document.getElementById('hide-ui-btn');
+      const fabGroup = document.getElementById('fab-group');
+      const restoreUiBtn = document.getElementById('restore-ui-btn');
+      const toastHint = document.getElementById('toast-hint');
+
+      // 默认参考准星图 (SVG Data URI)，确保打开立即可见并可测试手势
+      const defaultSvg = `data:image/svg+xml;utf8,${encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320">
+          <rect x="12" y="12" width="296" height="296" rx="24" fill="none" stroke="#38bdf8" stroke-width="3" stroke-dasharray="14 10"/>
+          <circle cx="160" cy="160" r="72" fill="rgba(56,189,248,0.12)" stroke="#ffffff" stroke-width="2.5"/>
+          <line x1="160" y1="55" x2="160" y2="265" stroke="#ffffff" stroke-width="1.5" stroke-opacity="0.7"/>
+          <line x1="55" y1="160" x2="265" y2="160" stroke="#ffffff" stroke-width="1.5" stroke-opacity="0.7"/>
+          <text x="160" y="292" fill="#ffffff" font-size="14" font-family="sans-serif" text-anchor="middle" opacity="0.9">示例图层 · 点击右下角上传图片</text>
+        </svg>
+      `)}`;
+      overlayImg.src = defaultSvg;
+
+      // 变换状态
+      const state = {
+        x: 0,
+        y: 0,
+        scale: 1,
+        rotation: 0,
+        opacity: 0.85,
+        blendMode: 'normal',
+        facingMode: 'environment' // 默认后置摄像头
+      };
+
+      let currentStream = null;
+      let currentObjectUrl = null;
+
+      function applyTransform() {
+        overlayWrapper.style.transform =
+          `translate(-50%, -50%) translate3d(${state.x}px, ${state.y}px, 0) scale(${state.scale}) rotate(${state.rotation}deg)`;
+        overlayWrapper.style.opacity = state.opacity;
+        overlayWrapper.style.mixBlendMode = state.blendMode;
+      }
+
+      applyTransform();
+
+      // 4秒后淡出顶部提示
+      setTimeout(() => {
+        toastHint.classList.add('fade-out');
+      }, 4500);
+
+      // 启动摄像头
+      async function startCamera(facingMode) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          permTitle.textContent = '无法调用摄像头';
+          permDesc.textContent = '当前环境不支持摄像头 API。请确保通过 HTTPS 网址打开，且不要在微信内置浏览器中直接运行。';
+          permissionOverlay.classList.remove('hidden');
+          return;
+        }
+
+        if (currentStream) {
+          currentStream.getTracks().forEach(track => track.stop());
+          currentStream = null;
+        }
+
+        try {
+          const constraints = {
+            audio: false,
+            video: {
+              facingMode: { ideal: facingMode },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 }
+            }
+          };
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          currentStream = stream;
+          video.srcObject = stream;
+
+          // 前置摄像头自动镜像
+          if (facingMode === 'user') {
+            video.classList.add('mirrored');
+          } else {
+            video.classList.remove('mirrored');
+          }
+
+          await video.play();
+          permissionOverlay.classList.add('hidden');
+        } catch (err) {
+          console.error('Camera Error:', err);
+          permTitle.textContent = '需要摄像头权限';
+          permDesc.textContent = '未能自动开启摄像头（' + (err.name || '权限受限') + '）。请点击下方按钮重试，或在浏览器地址栏权限中允许访问相机。';
+          permissionOverlay.classList.remove('hidden');
+        }
+      }
+
+      // 页面加载尝试自动启动后置摄像头
+      startCamera(state.facingMode);
+
+      startCameraBtn.addEventListener('click', () => {
+        startCamera(state.facingMode);
+      });
+
+      // 切换前后摄像头
+      switchCamBtn.addEventListener('click', () => {
+        state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+        startCamera(state.facingMode);
+      });
+
+      // 设置面板开关
+      settingsToggleBtn.addEventListener('click', () => {
+        settingsPanel.classList.toggle('closed');
+      });
+
+      closePanelBtn.addEventListener('click', () => {
+        settingsPanel.classList.add('closed');
+      });
+
+      // 上传本地图片
+      fileInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        if (currentObjectUrl) {
+          URL.revokeObjectURL(currentObjectUrl);
+        }
+        currentObjectUrl = URL.createObjectURL(file);
+        overlayImg.src = currentObjectUrl;
+        // 重置位置方便新图居中显示
+        state.x = 0;
+        state.y = 0;
+        state.scale = 1;
+        state.rotation = 0;
+        applyTransform();
+        fileInput.value = '';
+      });
+
+      // 透明度调节
+      opacitySlider.addEventListener('input', (e) => {
+        const val = Number(e.target.value);
+        state.opacity = val / 100;
+        opacityValue.textContent = val + '%';
+        applyTransform();
+      });
+
+      // 叠加模式切换
+      blendGrid.addEventListener('click', (e) => {
+        const chip = e.target.closest('.blend-chip');
+        if (!chip) return;
+        document.querySelectorAll('.blend-chip').forEach(el => el.classList.remove('active'));
+        chip.classList.add('active');
+        state.blendMode = chip.dataset.blend;
+        blendValue.textContent = chip.dataset.label;
+        applyTransform();
+      });
+
+      // 重置变换
+      resetTransformBtn.addEventListener('click', () => {
+        state.x = 0;
+        state.y = 0;
+        state.scale = 1;
+        state.rotation = 0;
+        applyTransform();
+      });
+
+      // 纯净模式切换
+      hideUiBtn.addEventListener('click', () => {
+        settingsPanel.classList.add('closed');
+        fabGroup.style.display = 'none';
+        restoreUiBtn.classList.add('visible');
+      });
+
+      restoreUiBtn.addEventListener('click', () => {
+        fabGroup.style.display = 'flex';
+        restoreUiBtn.classList.remove('visible');
+      });
+
+      // ========================
+      // 触摸手势引擎（单指拖动 + 双指缩放/旋转/中心平移）
+      // ========================
+      let gestureMode = 'none'; // 'none' | 'pan' | 'pinch'
+      let startPan = { x: 0, y: 0, stateX: 0, stateY: 0 };
+      let startPinch = {
+        distance: 1,
+        angle: 0,
+        centerX: 0,
+        centerY: 0,
+        scale: 1,
+        rotation: 0,
+        stateX: 0,
+        stateY: 0
+      };
+
+      function getDistance(t1, t2) {
+        return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      }
+
+      function getAngle(t1, t2) {
+        return Math.atan2(t2.clientY - t1.clientY, t2.clientX - t1.clientX) * (180 / Math.PI);
+      }
+
+      function getCenter(t1, t2) {
+        return {
+          x: (t1.clientX + t2.clientX) / 2,
+          y: (t1.clientY + t2.clientY) / 2
+        };
+      }
+
+      gestureLayer.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        // 点击画面时顺便收起设置菜单，避免遮挡操作
+        if (!settingsPanel.classList.contains('closed')) {
+          settingsPanel.classList.add('closed');
+        }
+
+        if (e.touches.length === 1) {
+          gestureMode = 'pan';
+          startPan = {
+            x: e.touches[0].clientX,
+            y: e.touches[0].clientY,
+            stateX: state.x,
+            stateY: state.y
+          };
+        } else if (e.touches.length >= 2) {
+          gestureMode = 'pinch';
+          const t1 = e.touches[0];
+          const t2 = e.touches[1];
+          const center = getCenter(t1, t2);
+          startPinch = {
+            distance: Math.max(getDistance(t1, t2), 1),
+            angle: getAngle(t1, t2),
+            centerX: center.x,
+            centerY: center.y,
+            scale: state.scale,
+            rotation: state.rotation,
+            stateX: state.x,
+            stateY: state.y
+          };
+        }
+      }, { passive: false });
+
+      gestureLayer.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (gestureMode === 'pan' && e.touches.length === 1) {
+          const dx = e.touches[0].clientX - startPan.x;
+          const dy = e.touches[0].clientY - startPan.y;
+          state.x = startPan.stateX + dx;
+          state.y = startPan.stateY + dy;
+          applyTransform();
+        } else if (gestureMode === 'pinch' && e.touches.length >= 2) {
+          const t1 = e.touches[0];
+          const t2 = e.touches[1];
+          const dist = getDistance(t1, t2);
+          const angle = getAngle(t1, t2);
+          const center = getCenter(t1, t2);
+
+          // 缩放限制 0.1x ~ 10x
+          const nextScale = Math.min(Math.max(startPinch.scale * (dist / startPinch.distance), 0.1), 10);
+          const angleDelta = angle - startPinch.angle;
+
+          state.scale = nextScale;
+          state.rotation = startPinch.rotation + angleDelta;
+          state.x = startPinch.stateX + (center.x - startPinch.centerX);
+          state.y = startPinch.stateY + (center.y - startPinch.centerY);
+          applyTransform();
+        }
+      }, { passive: false });
+
+      gestureLayer.addEventListener('touchend', (e) => {
+        if (e.touches.length === 1) {
+          // 从双指抬起一根手指时，无缝切回单指拖动，防止画面跳变
+          gestureMode = 'pan';
+          startPan = {
+            x: e.touches[0].clientX,
+            y: e.touches[0].clientY,
+            stateX: state.x,
+            stateY: state.y
+          };
+        } else if (e.touches.length === 0) {
+          gestureMode = 'none';
+        }
+      });
+
+      // 兼容桌面端鼠标拖动与滚轮缩放（方便在电脑上预览测试）
+      let isMouseDown = false;
+      let mouseStart = { x: 0, y: 0, stateX: 0, stateY: 0 };
+
+      gestureLayer.addEventListener('mousedown', (e) => {
+        isMouseDown = true;
+        mouseStart = { x: e.clientX, y: e.clientY, stateX: state.x, stateY: state.y };
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!isMouseDown) return;
+        state.x = mouseStart.stateX + (e.clientX - mouseStart.x);
+        state.y = mouseStart.stateY + (e.clientY - mouseStart.y);
+        applyTransform();
+      });
+
+      window.addEventListener('mouseup', () => {
+        isMouseDown = false;
+      });
+
+      gestureLayer.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        if (e.shiftKey) {
+          state.rotation += e.deltaY * 0.1;
+        } else {
+          const factor = e.deltaY < 0 ? 1.08 : 0.92;
+          state.scale = Math.min(Math.max(state.scale * factor, 0.1), 10);
+        }
+        applyTransform();
+      }, { passive: false });
+    })();
+  </script>
+</body>
+</html>
